@@ -1,30 +1,44 @@
 import { Router } from 'express'
-import { Session, Tree } from './models.js'
+import { Session, Garden } from './models.js'
 
-const PRICES = { oak: 10, pine: 20, cherry: 30, palm: 50 }
-const MIN_MINUTES = 10 // shorter sessions earn nothing
-const REWARD = 10 // coins per workout day
+const PRICES = { sprout: 0, sunflower: 10, pine: 20, cherry: 30, palm: 50 }
+const reward = (minutes) => (minutes >= 30 ? 2 : minutes >= 10 ? 1 : 0)
 
-const uniqueDays = (sessions) => new Set(sessions.map((s) => s.date)).size
+const load = async (user) => (await Garden.findOne({ user })) || new Garden({ user })
 
-// Coins and growth are calculated on the server, so the browser cannot simply send its own balance.
+// One plant per workout day. Coins and unlocks are calculated on the server.
 async function state(user) {
-  const sessions = await Session.find({ user, duration: { $gte: MIN_MINUTES } })
-  const trees = await Tree.find({ user }).sort({ createdAt: 1 })
-  const spent = trees.reduce((sum, t) => sum + PRICES[t.type], 0)
-  return {
-    coins: uniqueDays(sessions) * REWARD - spent,
-    prices: PRICES,
-    trees: trees.map((t) => ({ id: t.id, type: t.type, days: uniqueDays(sessions.filter((s) => s.createdAt > t.createdAt)) })),
+  const g = await load(user)
+  const days = {}
+  for (const s of await Session.find({ user }).sort({ createdAt: 1 })) {
+    const coins = reward(s.duration)
+    if (!coins) continue
+    days[s.date] ??= { date: s.date, plant: s.plant, coins }
+    days[s.date].coins = Math.max(days[s.date].coins, coins)
   }
+  const forest = Object.values(days)
+  const spent = g.owned.reduce((sum, p) => sum + PRICES[p], 0)
+  return { coins: forest.reduce((sum, d) => sum + d.coins, 0) - spent, forest, owned: ['sprout', ...g.owned], selected: g.selected, prices: PRICES }
+}
+
+// Stamps each new session with the plant the user has selected
+export async function choosePlant(req, res, next) {
+  req.body = { ...req.body, plant: (await load(req.userId)).selected }
+  next()
 }
 
 export const garden = Router()
 garden.get('/', async (req, res) => res.json(await state(req.userId)))
 garden.post('/', async (req, res) => {
   const type = String(req.body?.type)
-  if (!Object.hasOwn(PRICES, type)) return res.status(400).json({ error: 'Unknown tree' })
-  if ((await state(req.userId)).coins < PRICES[type]) return res.status(400).json({ error: 'Not enough coins' })
-  await Tree.create({ user: req.userId, type })
-  res.status(201).json(await state(req.userId))
+  if (!Object.hasOwn(PRICES, type)) return res.status(400).json({ error: 'Unknown plant' })
+  const { owned, coins } = await state(req.userId)
+  const g = await load(req.userId)
+  if (!owned.includes(type)) {
+    if (coins < PRICES[type]) return res.status(400).json({ error: 'Not enough coins' })
+    g.owned.push(type)
+  }
+  g.selected = type
+  await g.save()
+  res.json(await state(req.userId))
 })

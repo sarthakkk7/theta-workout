@@ -3,7 +3,7 @@ import express from 'express'
 import cors from 'cors'
 import mongoose from 'mongoose'
 import { auth, protect } from './auth.js'
-import { garden } from './garden.js'
+import { garden, choosePlant } from './garden.js'
 import { crud } from './crud.js'
 import { Workout, Session, Exercise, Routine } from './models.js'
 
@@ -13,6 +13,7 @@ if (!MONGODB_URI || !JWT_SECRET) throw new Error('Set MONGODB_URI and JWT_SECRET
 const app = express()
 app.use(cors({ origin: CLIENT_URL }), express.json())
 app.use('/api/auth', auth)
+app.post('/api/sessions', protect, choosePlant)
 app.use('/api/garden', protect, garden)
 for (const [path, Model] of Object.entries({ workouts: Workout, sessions: Session, exercises: Exercise, routines: Routine }))
   app.use(`/api/${path}`, protect, crud(Model))
